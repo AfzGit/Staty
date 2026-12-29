@@ -26,8 +26,11 @@ Staty is a real monitoring tool with a restrained clinical bedside-monitor prese
   teal/blue accents and one compact waveform card; a quiet slate dark theme is one click
   away. No neon glow, scanlines or decorative clutter.
 - **No fake numbers.** Real ECG/pleth/respiration traces and tiles are driven by live
-  sample history; missing sensors show `--` or `NO PROBE`, and stale/disconnected data
-  flattens the traces and raises a `LEADS OFF` alarm.
+  sample history and scale visibly with the driving percentage: low CPU/memory/network
+  values stay thin and quiet while high values expand into full waveforms. If the system
+  becomes unreachable or telemetry goes stale/acquiring, all traces flatline with a
+  `LEADS OFF` overlay and resume automatically once snapshots return. Missing sensors show
+  `--` or `NO PROBE`.
 - **Trustworthy alarm strip**: temperature probes use their own hardware `high_c` /
   `critical_c` limits when exposed (with 75 / 85 °C fallback and peer-limit inheritance for
   duplicate SoC sensors), 4 s confirmation, hysteresis and 60 s re-arm; CPU ≥ 90 %,

@@ -62,6 +62,9 @@ staty [--web] [--tui] [--bind ADDR] [--host-root PATH] [--interval-ms MS]
 - Web: polls `/api/snapshot` at the snapshot interval (1 s default), renders all metrics
   with graceful `--`/`NO PROBE` states, alarm thresholds with debounce/hysteresis,
   ACK/silence, event log, 60 s trends, light/dark theme and a persistent customize dialog.
+  Waveform amplitude/rate react strongly to the driving percentage; on browser `offline`,
+  stalled requests, HTTP failures, stale telemetry or acquiring state all traces hold a
+  pure flatline (`LEADS OFF`) and resume automatically when the system is reachable again.
   No external assets, no `innerHTML`/`eval` with snapshot data.
 - TUI: `q`/`Q`/`Esc`/`Ctrl-C` quit; RAII terminal restore; `NO_COLOR` emits monochrome;
   80×24 minimum with a `TERMINAL TOO SMALL` guard; responsive wide layout.
