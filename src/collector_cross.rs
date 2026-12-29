@@ -795,7 +795,9 @@ fn parse_windows_power(ac: u8, battery_flag: u8, pct: u8, life_secs: u32) -> Pow
         1 => Some(true),
         _ => None,
     };
-    let no_battery = battery_flag == 128 || battery_flag == 0 || pct == 255;
+    // BatteryFlag == 0 means "capacity unknown", not "no battery"; only 128
+    // (no system battery) or an unknown percentage means the pack is absent.
+    let no_battery = battery_flag == 128 || battery_flag == 255 || pct == 255;
     if !no_battery {
         let status = if battery_flag & 8 != 0 {
             "Charging"
