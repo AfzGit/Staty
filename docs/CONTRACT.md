@@ -65,7 +65,8 @@ staty [--web] [--tui] [--bind ADDR] [--host-root PATH] [--interval-ms MS]
   Waveform amplitude/rate react strongly to the driving percentage; on browser `offline`,
   stalled requests, HTTP failures, stale telemetry or acquiring state all traces hold a
   pure flatline (`LEADS OFF`) and resume automatically when the system is reachable again.
-  No external assets, no `innerHTML`/`eval` with snapshot data.
+  Icons come from one inline SVG symbol sprite (decorative `aria-hidden="true"`); no
+  external assets, no `innerHTML`/`eval` with snapshot data.
 - TUI: `q`/`Q`/`Esc`/`Ctrl-C` quit; RAII terminal restore; `NO_COLOR` emits monochrome;
   80×24 minimum with a `TERMINAL TOO SMALL` guard; responsive wide layout.
 - `docs/sample_snapshot.json` is a static fixture used by TUI tests and docs.

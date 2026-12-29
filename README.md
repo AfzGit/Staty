@@ -46,8 +46,8 @@ Staty is a real monitoring tool with a restrained clinical bedside-monitor prese
   an SSH session or a wall display (`80×24` minimum), built on native ANSI with no heavy
   TUI framework. `NO_COLOR` is honored for monochrome terminals.
 
-The web UI is vanilla HTML/CSS/JS with no CDN, fonts, frameworks or external requests; it
-works fully offline. The dashboard is responsive across desktop, laptop and mobile widths
+The web UI is vanilla HTML/CSS/JS with one inline SVG icon sprite and no CDN, fonts,
+frameworks or external requests; it works fully offline. The dashboard is responsive across desktop, laptop and mobile widths
 and accessible by design (semantic regions, `aria-live` alarm summary, reduced-motion
 support, text labels alongside color).
 
