@@ -22,7 +22,7 @@ const INDEX_HTML_GZ: &[u8] = include_bytes!("../web/index.html.gz");
 const STYLE_CSS_GZ: &[u8] = include_bytes!("../web/style.css.gz");
 const APP_JS_GZ: &[u8] = include_bytes!("../web/app.js.gz");
 
-const HEALTH_BODY: &str = r#"{"status":"ok","service":"staty","version":"0.1.0"}"#;
+const HEALTH_BODY: &str = r#"{"status":"ok","service":"staty","version":"0.1.1"}"#;
 const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'";
 
 /// Blocking HTTP server loop. Prints the listening line to stderr after a

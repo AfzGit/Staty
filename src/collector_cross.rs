@@ -1,9 +1,11 @@
 //! Cross-platform collector for macOS, Windows and other non-Linux targets.
 //!
 //! Built on the `sysinfo` crate (CPU, memory, disks, networks, components,
-//! processes and host identity) plus small native power probes:
+//! processes and host identity) plus platform probes:
 //! - macOS: `/usr/bin/pmset -g batt`
-//! - Windows: `kernel32!GetSystemPowerStatus`
+//! - Windows: native `GetSystemTimes`/`NtQuerySystemInformation` CPU sampler,
+//!   `kernel32!GetSystemPowerStatus` and the read-only WMI/ATKACPI sensor probe
+//!   in `win_sensors.rs` (thermal zones, fans, voltages, battery, disk models).
 //!
 //! The Linux collector in `collector.rs` stays the richer default on Linux
 //! (hwmon fans/voltages, RAPL, host-root Docker mounts, per-process deltas).
@@ -18,10 +20,11 @@ use sysinfo::{
 };
 
 use crate::model::{
-    BatteryStats, CoreStats, CpuStats, DiskStats, FilesystemStats, HostInfo, MemoryStats,
-    NetworkInterface, NetworkStats, PowerStats, ProcessInfo, ProcessStats, Snapshot,
-    TemperatureReading, SCHEMA_VERSION,
+    BatteryStats, CoreStats, CpuStats, DiskStats, FanReading, FilesystemStats, HostInfo,
+    MemoryStats, NetworkInterface, NetworkStats, PowerStats, ProcessInfo, ProcessStats, Snapshot,
+    TemperatureReading, VoltageReading, SCHEMA_VERSION,
 };
+use crate::win_sensors::WindowsProbeRunner;
 
 const PROCESS_REFRESH: Duration = Duration::from_secs(5);
 const SLOW_REFRESH: Duration = Duration::from_secs(5);
@@ -50,6 +53,8 @@ struct NetSample {
 
 pub struct Collector {
     sys: System,
+    cpu_sampler: crate::win_cpu::CpuSampler,
+    win_probe: Option<WindowsProbeRunner>,
     disks: Disks,
     networks: Networks,
     components: Components,
@@ -101,8 +106,16 @@ impl Collector {
                 )
             })
             .collect();
+        let mut cpu_sampler = crate::win_cpu::CpuSampler::new();
+        // Prime the native Windows CPU baseline during construction so the first
+        // collect() after the startup warmup already has a real delta (no-op on
+        // targets where the native sampler is unavailable).
+        let _ = cpu_sampler.sample();
+        let win_probe = WindowsProbeRunner::start();
         Ok(Self {
             sys,
+            cpu_sampler,
+            win_probe,
             disks,
             networks,
             components,
@@ -122,8 +135,18 @@ impl Collector {
         let secs = elapsed.as_secs_f64();
         let valid_secs = secs.is_finite() && secs > 0.0;
         let interval_ms = (elapsed.as_millis().min(u64::MAX as u128) as u64).max(1);
+        // Cheap non-blocking clone of the latest background Windows sensor probe
+        // (empty default on macOS/other targets where the runner is absent).
+        let win_probe = self
+            .win_probe
+            .as_ref()
+            .map(|runner| runner.latest())
+            .unwrap_or_default();
 
         // ── CPU ──
+        // Native Windows CPU sampler (no-op/None on other targets). sysinfo is
+        // still refreshed for fallback usage, frequencies and CPU brand metadata.
+        let win_cpu_sample = self.cpu_sampler.sample();
         self.sys.refresh_cpu_usage();
         self.sys.refresh_cpu_frequency();
         let cpus = self.sys.cpus();
@@ -141,7 +164,35 @@ impl Collector {
             })
             .collect();
         per_core.sort_by_key(|c| c.id);
-        let usage_pct = clamp_pct(self.sys.global_cpu_usage() as f64);
+        let mut usage_pct = clamp_pct(self.sys.global_cpu_usage() as f64);
+        let mut user_pct = usage_pct;
+        let mut system_pct = 0.0;
+        let mut idle_pct = clamp_pct(100.0 - usage_pct);
+        if let Some(sample) = win_cpu_sample {
+            usage_pct = clamp_pct(sample.total.usage_pct);
+            user_pct = clamp_pct(sample.total.user_pct);
+            system_pct = clamp_pct(sample.total.system_pct);
+            idle_pct = clamp_pct(sample.total.idle_pct);
+            if !sample.per_core.is_empty() {
+                if sample.per_core.len() == per_core.len() {
+                    for (core, usage) in per_core.iter_mut().zip(sample.per_core.iter()) {
+                        core.usage_pct = clamp_pct(*usage);
+                    }
+                } else {
+                    let previous = per_core;
+                    per_core = sample
+                        .per_core
+                        .iter()
+                        .enumerate()
+                        .map(|(id, usage)| CoreStats {
+                            id,
+                            usage_pct: clamp_pct(*usage),
+                            frequency_mhz: previous.get(id).and_then(|c| c.frequency_mhz),
+                        })
+                        .collect();
+                }
+            }
+        }
         let freqs: Vec<f64> = per_core.iter().filter_map(|c| c.frequency_mhz).collect();
         let frequency_mhz = if freqs.is_empty() {
             None
@@ -221,16 +272,32 @@ impl Collector {
             self.slow_elapsed = Duration::ZERO;
             self.slow_ready = true;
         }
-        let cpu_temperature = select_cpu_temperature(&self.temperatures);
+        // Merge WMI thermal probes with the sysinfo components fallback.
+        let mut temperatures = self.temperatures.clone();
+        for reading in &win_probe.temperatures {
+            if !temperatures
+                .iter()
+                .any(|t| t.source == reading.source && t.label.eq_ignore_ascii_case(&reading.label))
+            {
+                temperatures.push(reading.clone());
+            }
+        }
+        temperatures.sort_by(|a, b| {
+            a.source
+                .cmp(&b.source)
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        temperatures.dedup_by(|a, b| a.label == b.label && a.source == b.source);
+        let cpu_temperature = select_cpu_temperature(&temperatures);
         let cpu = CpuStats {
             usage_pct,
-            user_pct: usage_pct,
-            system_pct: 0.0,
+            user_pct,
+            system_pct,
             iowait_pct: 0.0,
             irq_pct: 0.0,
             softirq_pct: 0.0,
             steal_pct: 0.0,
-            idle_pct: clamp_pct(100.0 - usage_pct),
+            idle_pct,
             frequency_mhz,
             temperature_c: cpu_temperature,
             per_core,
@@ -323,7 +390,7 @@ impl Collector {
                 };
                 disks.push(DiskStats {
                     name: device,
-                    model: None,
+                    model: lookup_disk_model(&win_probe.disk_models, total),
                     size_bytes: total,
                     rotational,
                     read_bytes_per_s: read_bps,
@@ -469,6 +536,9 @@ impl Collector {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let power = merge_platform_power(self.power.clone(), win_probe.power.clone());
+        let fans: Vec<FanReading> = win_probe.fans;
+        let voltages: Vec<VoltageReading> = win_probe.voltages;
         Snapshot {
             schema_version: SCHEMA_VERSION,
             timestamp,
@@ -477,16 +547,56 @@ impl Collector {
             host,
             cpu,
             memory,
-            temperatures: self.temperatures.clone(),
-            fans: Vec::new(),
-            voltages: Vec::new(),
-            power: self.power.clone(),
+            temperatures,
+            fans,
+            voltages,
+            power,
             filesystems,
             disks,
             network,
             processes,
         }
     }
+}
+
+/// Combine the native platform power reading with the Windows WMI battery/AC
+/// probe. WMI supplies richer battery detail (health, cycles, voltage, power);
+/// the native `GetSystemPowerStatus` AC flag is preferred when present.
+fn merge_platform_power(native: PowerStats, probe: Option<PowerStats>) -> PowerStats {
+    let Some(mut wmi) = probe else {
+        return native;
+    };
+    let ac_online = native.ac_online.or(wmi.ac_online);
+    if !wmi.batteries.is_empty() {
+        wmi.ac_online = ac_online;
+        return wmi;
+    }
+    if native.battery_present {
+        let mut merged = native;
+        if merged.ac_online.is_none() {
+            merged.ac_online = ac_online;
+        }
+        return merged;
+    }
+    wmi.ac_online = ac_online;
+    wmi
+}
+
+/// Match a `Win32_DiskDrive` model to a sysinfo disk: exact size first, then a
+/// close match within 1% / 256 MiB for sector-rounding differences.
+fn lookup_disk_model(models: &[(u64, String)], size: u64) -> Option<String> {
+    if size == 0 || models.is_empty() {
+        return None;
+    }
+    if let Some((_, model)) = models.iter().find(|(bytes, _)| *bytes == size) {
+        return Some(model.clone());
+    }
+    let tolerance = (size / 100).min(256 * 1024 * 1024).max(1024 * 1024);
+    models
+        .iter()
+        .filter(|(bytes, _)| bytes.abs_diff(size) <= tolerance)
+        .min_by_key(|(bytes, _)| bytes.abs_diff(size))
+        .map(|(_, model)| model.clone())
 }
 
 fn select_cpu_temperature(temps: &[TemperatureReading]) -> Option<f64> {
@@ -531,12 +641,38 @@ fn include_interface(name: &str) -> bool {
     if lower == "lo" || lower == "lo0" || lower.contains("loopback") {
         return false;
     }
-    let excluded = [
+    let excluded_prefixes = [
         "veth", "docker", "br-", "virbr", "lxcbr", "lxdbr", "cni", "flannel", "kube",
         "podman", "vnet", "dummy", "vethernet", "pseudo", "awdl", "llw", "anpi", "gif",
         "stf",
     ];
-    !excluded.iter().any(|prefix| lower.starts_with(prefix))
+    if excluded_prefixes
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return false;
+    }
+    // Windows filter/pseudo adapters (WFP, LightWeight Filter, QoS, tunnels,
+    // Npcap loopback). Real adapters like "Wi-Fi", "Ethernet" and
+    // "Local Area Connection* 1" are kept.
+    if lower.starts_with("wfp")
+        || lower.contains("-wfp")
+        || lower.contains(" wfp ")
+        || lower.contains("wfp native")
+        || lower.contains("lightweight filter")
+        || lower.contains("native mac layer")
+        || lower.contains("qos packet scheduler")
+        || lower.contains("kernel debug")
+        || lower.contains("pseudo")
+        || lower.contains("teredo")
+        || lower.contains("isatap")
+        || lower.contains("6to4")
+        || lower.contains("npcap")
+        || lower.contains("npf loopback")
+    {
+        return false;
+    }
+    true
 }
 
 fn guess_wireless(name: &str) -> bool {
@@ -756,6 +892,39 @@ mod tests {
     }
 
     #[test]
+    fn windows_pseudo_interfaces_are_filtered() {
+        for name in [
+            "Wi-Fi-WFP Native MAC Layer LightWeight Filter-0000",
+            "Ethernet-WFP Native MAC Layer LightWeight Filter-0001",
+            "WFP Native MAC Layer LightWeight Filter-0000",
+            "WFP LightWeight Filter",
+            "Ethernet-QoS Packet Scheduler-0000",
+            "Kernel Debug Network Adapter",
+            "Teredo Tunneling Pseudo-Interface",
+            "Microsoft ISATAP Adapter",
+            "Microsoft 6to4 Adapter",
+            "Npcap Loopback Adapter",
+            "NPF LoopBack",
+            "Local Area Connection* 1-WFP Native MAC Layer LightWeight Filter-0000",
+        ] {
+            assert!(!include_interface(name), "should filter pseudo adapter {name}");
+        }
+        for name in [
+            "Wi-Fi",
+            "Ethernet",
+            "Local Area Connection* 1",
+            "Hyper-V Virtual Ethernet Adapter",
+            "Tailscale",
+            "WireGuard Tunnel",
+            "en0",
+            "eth0",
+            "utun0",
+        ] {
+            assert!(include_interface(name), "should keep real interface {name}");
+        }
+    }
+
+    #[test]
     fn cpu_temperature_prefers_cpu_label() {
         let probe = |label: &str, c: f64| TemperatureReading {
             label: label.to_string(),
@@ -768,5 +937,81 @@ mod tests {
         assert_eq!(select_cpu_temperature(&temps), Some(55.0));
         assert_eq!(select_cpu_temperature(&[probe("NVMe", 70.0)]), Some(70.0));
         assert_eq!(select_cpu_temperature(&[]), None);
+    }
+
+    #[test]
+    fn merges_wmi_battery_power_with_native_ac_flag() {
+        let native = PowerStats {
+            ac_online: Some(true),
+            battery_present: false,
+            ..PowerStats::default()
+        };
+        let mut wmi = PowerStats {
+            ac_online: Some(false),
+            battery_present: true,
+            battery_pct: Some(82.0),
+            battery_status: Some("Discharging".to_string()),
+            ..PowerStats::default()
+        };
+        wmi.batteries.push(BatteryStats {
+            name: "BAT0".to_string(),
+            status: "Discharging".to_string(),
+            capacity_pct: Some(82.0),
+            ..BatteryStats::default()
+        });
+
+        let merged = merge_platform_power(native.clone(), Some(wmi.clone()));
+        assert_eq!(merged.ac_online, Some(true));
+        assert!(merged.battery_present);
+        assert_eq!(merged.battery_pct, Some(82.0));
+        assert_eq!(merged.batteries.len(), 1);
+
+        // Without WMI probe data the native reading passes through untouched.
+        let passthrough = merge_platform_power(native.clone(), None);
+        assert_eq!(passthrough.ac_online, Some(true));
+        assert!(!passthrough.battery_present);
+
+        // WMI AC-only data on a desktop keeps AC state with no battery.
+        let ac_only = PowerStats {
+            ac_online: Some(true),
+            ..PowerStats::default()
+        };
+        let desktop = merge_platform_power(PowerStats::default(), Some(ac_only));
+        assert_eq!(desktop.ac_online, Some(true));
+        assert!(!desktop.battery_present);
+
+        // Native battery data is kept when WMI has only AC info.
+        let native_battery = PowerStats {
+            ac_online: Some(false),
+            battery_present: true,
+            battery_pct: Some(64.0),
+            batteries: wmi.batteries,
+            ..PowerStats::default()
+        };
+        let keep_native = merge_platform_power(native_battery, Some(PowerStats {
+            ac_online: Some(true),
+            ..PowerStats::default()
+        }));
+        assert_eq!(keep_native.ac_online, Some(false));
+        assert!(keep_native.battery_present);
+        assert_eq!(keep_native.battery_pct, Some(64.0));
+    }
+
+    #[test]
+    fn matches_disk_models_by_size_or_close_geometry() {
+        let models = vec![
+            (512_110_190_592u64, "NVMe A".to_string()),
+            (240_057_314_304u64, "SATA B".to_string()),
+        ];
+        assert_eq!(
+            lookup_disk_model(&models, 512_110_190_592),
+            Some("NVMe A".to_string())
+        );
+        assert_eq!(
+            lookup_disk_model(&models, 240_057_314_304 - 1024),
+            Some("SATA B".to_string())
+        );
+        assert_eq!(lookup_disk_model(&models, 100_000_000_000), None);
+        assert_eq!(lookup_disk_model(&[], 512_110_190_592), None);
     }
 }

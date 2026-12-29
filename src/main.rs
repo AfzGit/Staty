@@ -6,6 +6,8 @@ mod collector;
 mod model;
 mod server;
 mod tui;
+mod win_cpu;
+mod win_sensors;
 
 use std::env;
 use std::path::PathBuf;

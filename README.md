@@ -189,8 +189,10 @@ cargo run --release -- --web --tui
 
 On Linux, `--host-root` defaults to `/`, so Staty reads the local `/proc`, `/sys` and
 `statvfs` directly as your user. Sensors that require privileges simply appear as
-unavailable. On macOS and Windows the collector uses `sysinfo` plus native power APIs
-(`pmset -g batt` / `GetSystemPowerStatus`); `--host-root` is ignored. See
+unavailable. On macOS and Windows the collector uses `sysinfo` plus native probes
+(`pmset -g batt` on macOS; `GetSystemTimes`/`NtQuerySystemInformation` CPU counters,
+`GetSystemPowerStatus` and a read-only WMI/ACPI + ASUS ATKACPI sensor probe on Windows);
+`--host-root` is ignored. See
 [Compatibility with other systems](#compatibility-with-other-systems) for the per-OS
 coverage.
 
@@ -210,7 +212,7 @@ staty [OPTIONS]
 | `--host-root <PATH>` | `STATY_HOST_ROOT` | `/` (image sets `/host`) | Root directory containing `proc/`, `sys/`, `etc/` and host mounts |
 | `--interval-ms <MS>` | `STATY_INTERVAL_MS` | `1000` | Sampling interval in milliseconds, `250..60000` |
 | `-h`, `--help` | — | — | Print help |
-| `-V`, `--version` | — | — | Print version (`staty 0.1.0`) |
+| `-V`, `--version` | — | — | Print version (`staty 0.1.1`) |
 
 - CLI flags override environment variables; `--flag=value` syntax is also accepted.
 - **Mode rules:** no mode flag → `--web` only; `--web` → browser only; `--tui` → terminal only;
@@ -239,7 +241,7 @@ return `405`). Assets are embedded in the binary at compile time. Responses incl
 | `GET /app.js` | Dashboard script (`text/javascript; charset=utf-8`) |
 | `GET /favicon.svg` | Favicon (`image/svg+xml`) |
 | `GET /api/snapshot` | Current snapshot as JSON (`application/json`, `Cache-Control: no-store`) |
-| `GET /api/healthz` | `{"status":"ok","service":"staty","version":"0.1.0"}` |
+| `GET /api/healthz` | `{"status":"ok","service":"staty","version":"0.1.1"}` |
 | `GET /favicon.ico` | `204 No Content` |
 | anything else | `404` (JSON error or plain text) |
 
@@ -382,7 +384,7 @@ Staty targets heterogeneous machines, not just one Linux laptop:
 | --- | --- | --- |
 | **Linux** | Native `procfs`/`sysfs`/`statvfs` (`src/collector.rs`) | Full coverage: hwmon temps/fans/voltages, RAPL/hwmon power, battery `energy_*`/`charge_*`, per-filesystem I/O, Docker host-root mounts (`/:/host:ro`) |
 | **macOS** | `sysinfo` + `pmset -g batt` (`src/collector_cross.rs`) | CPU/memory/load, components/temps, disks & APFS volumes, network rates, processes, battery/AC; no fans/voltages |
-| **Windows** | `sysinfo` + `GetSystemPowerStatus` (`src/collector_cross.rs`) | CPU/memory/load, components/temps, drives, network rates, processes, battery/AC; no fans/voltages |
+| **Windows** | `sysinfo` + native Win32 CPU/power + read-only WMI/ATKACPI probe (`src/win_cpu.rs`, `src/win_sensors.rs`, `src/collector_cross.rs`) | CPU usage/breakdown/per-core via `GetSystemTimes` + `NtQuerySystemInformation`, memory, components + ACPI/WMI thermal zones, battery (charge/health/cycles/voltage/power), fans via read-only ASUS ATKACPI (`DSTS`) or `Win32_Fan`, voltage rails via `Win32_VoltageProbe`, disks/filesystems + `Win32_DiskDrive` models, network rates (pseudo WFP/filter adapters excluded), processes; sensor probes refresh in a background thread (~5 s) |
 
 Cross-platform architecture details:
 
@@ -394,10 +396,16 @@ Cross-platform architecture details:
   batteries, hwmon sensors, cpufreq, RAPL, multiple NVMe drives, bonds/bridges, etc. Missing
   capabilities degrade to `null` / `NO PROBE` / empty lists; nothing is hardcoded to this
   host's sensor names, core count, mount points or interface names.
-- **Cross-platform feature limits:** CPU breakdown on macOS/Windows reports total/user/idle
-  (kernel does not expose iowait/irq/steal via sysinfo); fan/voltage/RAPL sensors are
-  Linux-only; filesystem I/O rates on macOS/Windows come from `sysinfo` disk usage when the
-  OS exposes them; optical/virtual filesystems are filtered by name.
+- **Cross-platform feature limits:** Windows reports real user/system/idle and per-core CPU
+  usage natively (iowait/irq/softirq/steal are Linux-only); macOS keeps the `sysinfo`
+  total/user/idle breakdown. Windows thermal/fan/voltage/battery data is best-effort:
+  ACPI/WMI thermal zones require firmware support (some systems restrict `MSAcpi` to
+  elevated users; the perf-counter fallback is read-only), fan RPM is available on ASUS
+  laptops exposing ATKACPI `DSTS` or systems with populated `Win32_Fan`, voltage rails only
+  where `Win32_VoltageProbe` exists, and RAPL/hwmon power sensors remain Linux-only.
+  Filesystem I/O rates on macOS/Windows come from `sysinfo` disk usage when the OS exposes
+  them; optical/virtual filesystems and Windows WFP/QoS pseudo-adapters are filtered by
+  name; no sensor data is fabricated — unsupported readings stay `null` / `NO PROBE`.
 - **Containers on Linux hosts:** `/:/host:ro` exposes host `/proc`, `/sys`, `/etc` and
   mount paths; host mounts/network counters come from `/proc/1/...` so they are not
   replaced by the container's namespaces. On SELinux-enforcing hosts (Fedora/RHEL), add

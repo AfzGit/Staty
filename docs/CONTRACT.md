@@ -51,7 +51,7 @@ staty [--web] [--tui] [--bind ADDR] [--host-root PATH] [--interval-ms MS]
 - Static assets embed raw + `.gz` versions; if `Accept-Encoding` allows gzip, the `.gz`
   bytes are served with `Content-Encoding: gzip` and `Vary: Accept-Encoding`.
 - `GET /api/snapshot` → current `Snapshot` JSON (`Cache-Control: no-store`).
-- `GET /api/healthz` → `{"status":"ok","service":"staty","version":"0.1.0"}`.
+- `GET /api/healthz` → `{"status":"ok","service":"staty","version":"0.1.1"}`.
 - `GET/HEAD` only (other methods 405); unknown routes 404; `/favicon.ico` 204.
 - Headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
   `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src

@@ -1,0 +1,73 @@
+name: Verify Windows build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.89.0
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Probe Windows sensor WMI/CIM availability
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'scripts\windows-diagnose.ps1' -OutFile 'windows-diagnose.json' 2> 'windows-diagnose.err.log'
+          $code = $LASTEXITCODE
+          Write-Host "windows-diagnose.ps1 exit code: $code"
+          if (Test-Path -LiteralPath 'windows-diagnose.err.log') {
+            $diagErr = Get-Content -LiteralPath 'windows-diagnose.err.log' -Raw -ErrorAction SilentlyContinue
+            if (-not [string]::IsNullOrWhiteSpace($diagErr)) {
+              Write-Host 'diagnostic stderr:'
+              Write-Host $diagErr
+            }
+          }
+          if (Test-Path -LiteralPath 'windows-diagnose.json') {
+            Write-Host 'diagnostic output:'
+            Get-Content -LiteralPath 'windows-diagnose.json' -Raw | Write-Host
+          } else {
+            Write-Host 'windows-diagnose.json was not created'
+            if ($code -eq 0) { $code = 1 }
+          }
+          exit $code
+
+      - name: Verify release binary serves populated snapshot
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File 'scripts\windows-verify.ps1' -ExePath 'target\release\staty.exe' -Bind '127.0.0.1:18080' -IntervalMs 500 -OutDir '.'
+          $code = $LASTEXITCODE
+          Write-Host "windows-verify.ps1 exit code: $code"
+          exit $code
+
+      - name: Upload verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-verify-artifacts
+          path: |
+            windows-snapshot.json
+            windows-snapshot-2.json
+            windows-verify-summary.json
+            windows-diagnose.json
+            windows-diagnose.err.log
+            staty-out.log
+            staty-err.log
+          if-no-files-found: warn
+          retention-days: 14
