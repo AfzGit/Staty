@@ -1,0 +1,11 @@
+# Build output and local scratch
+/target/
+/.swarm/
+
+# Editor / OS junk
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,29 @@
+# Keep the Docker build context minimal: only Cargo.toml, Cargo.lock, src/ and
+# web/ are needed to compile the self-contained binary.
+
+# Build output
+target
+
+# VCS
+.git
+.gitignore
+
+# Worker scratch and task notes
+.swarm
+
+# Docs, scripts and packaging files (not needed to compile; docs stay in repo)
+docs
+scripts
+README.md
+Dockerfile
+docker-compose.yml
+.dockerignore
+LICENSE
+
+# Editor / OS junk
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode
+.idea

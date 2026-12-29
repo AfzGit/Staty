@@ -1,0 +1,26 @@
+[package]
+name = "staty"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Lightweight hospital-themed PC vitals monitor with browser and terminal dashboards"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = "0.12"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+sysinfo = { version = "0.38", default-features = false, features = ["system", "disk", "network", "component"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

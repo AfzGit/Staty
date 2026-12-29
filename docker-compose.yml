@@ -1,0 +1,18 @@
+services:
+  staty:
+    build: .
+    image: staty:latest
+    container_name: staty
+    ports:
+      - "8080:8080"
+    volumes:
+      # Host root mounted read-only: exposes /host/proc, /host/sys, /host/etc
+      # and host mount points so Staty reports host-wide vitals.
+      - /:/host:ro
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 2s
